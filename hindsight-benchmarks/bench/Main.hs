@@ -84,6 +84,46 @@ main = do
                 [ envWithCleanup (setupCoalescerEnvWith pgRunner) (cleanupCoalescerEnvWith pgRunner) $
                     \ ~coalescerEnv -> bgroup "PostgreSQL" $ coalescerContentionBenchmarks coalescerEnv
                 ]
+            , -- Large stream replay benchmarks
+              bgroup
+                "large-stream"
+                [ envWithCleanup (setupLargeStreamEnv pgRunner) (cleanupEnv pgRunner . largeStreamEnvToBase) $
+                    \ ~env -> bgroup "PostgreSQL" $ largeStreamBenchmarks @SQLStore env
+                , envWithCleanup (setupLargeStreamEnv kdbRunner) (cleanupEnv kdbRunner . largeStreamEnvToBase) $
+                    \ ~env -> bgroup "KurrentDB" $ largeStreamBenchmarks @KurrentStore env
+                , envWithCleanup (setupLargeStreamEnv memRunner) (cleanupEnv memRunner . largeStreamEnvToBase) $
+                    \ ~env -> bgroup "Memory" $ largeStreamBenchmarks @MemoryStore env
+                ]
+            , -- Resume (FromPosition) benchmarks
+              bgroup
+                "resume"
+                [ envWithCleanup (setupResumeEnv pgRunner) (cleanupEnv pgRunner . resumeEnvToBase) $
+                    \ ~env -> bgroup "PostgreSQL" $ resumeBenchmarks @SQLStore env
+                , envWithCleanup (setupResumeEnv kdbRunner) (cleanupEnv kdbRunner . resumeEnvToBase) $
+                    \ ~env -> bgroup "KurrentDB" $ resumeBenchmarks @KurrentStore env
+                , envWithCleanup (setupResumeEnv memRunner) (cleanupEnv memRunner . resumeEnvToBase) $
+                    \ ~env -> bgroup "Memory" $ resumeBenchmarks @MemoryStore env
+                ]
+            , -- Payload size benchmarks
+              bgroup
+                "payload-size"
+                [ envWithCleanup (setupPayloadSizeEnv pgRunner) (cleanupEnv pgRunner . payloadSizeEnvToBase) $
+                    \ ~env -> bgroup "PostgreSQL" $ payloadSizeBenchmarks @SQLStore env
+                , envWithCleanup (setupPayloadSizeEnv kdbRunner) (cleanupEnv kdbRunner . payloadSizeEnvToBase) $
+                    \ ~env -> bgroup "KurrentDB" $ payloadSizeBenchmarks @KurrentStore env
+                , envWithCleanup (setupPayloadSizeEnv memRunner) (cleanupEnv memRunner . payloadSizeEnvToBase) $
+                    \ ~env -> bgroup "Memory" $ payloadSizeBenchmarks @MemoryStore env
+                ]
+            , -- Server-side filtering benchmarks
+              bgroup
+                "filtering"
+                [ envWithCleanup (setupFilteringEnv pgRunner) (cleanupEnv pgRunner . filteringEnvToBase) $
+                    \ ~env -> bgroup "PostgreSQL" $ filteringBenchmarks @SQLStore env
+                , envWithCleanup (setupFilteringEnv kdbRunner) (cleanupEnv kdbRunner . filteringEnvToBase) $
+                    \ ~env -> bgroup "KurrentDB" $ filteringBenchmarks @KurrentStore env
+                , envWithCleanup (setupFilteringEnv memRunner) (cleanupEnv memRunner . filteringEnvToBase) $
+                    \ ~env -> bgroup "Memory" $ filteringBenchmarks @MemoryStore env
+                ]
             ]
 
 -- | Setup coalescer environment from PostgreSQL runner
@@ -120,3 +160,55 @@ setupReadEnv runner = do
 -- | Convert ReadEnv back to BenchmarkEnv for cleanup
 readEnvToBase :: ReadEnv backend -> BenchmarkEnv backend
 readEnvToBase readEnv = BenchmarkEnv{handle = readEnv.storeHandle}
+
+-- | Setup large stream benchmark environment
+setupLargeStreamEnv ::
+    (EventStore backend, StoreConstraints backend IO) =>
+    BenchmarkRunner backend ->
+    IO (LargeStreamEnv backend)
+setupLargeStreamEnv runner = do
+    baseEnv <- setupEnv runner
+    prepareLargeStreamEnv baseEnv.handle
+
+-- | Convert LargeStreamEnv back to BenchmarkEnv for cleanup
+largeStreamEnvToBase :: LargeStreamEnv backend -> BenchmarkEnv backend
+largeStreamEnvToBase env = BenchmarkEnv{handle = env.storeHandle}
+
+-- | Setup resume benchmark environment
+setupResumeEnv ::
+    (EventStore backend, StoreConstraints backend IO) =>
+    BenchmarkRunner backend ->
+    IO (ResumeEnv backend)
+setupResumeEnv runner = do
+    baseEnv <- setupEnv runner
+    prepareResumeEnv baseEnv.handle
+
+-- | Convert ResumeEnv back to BenchmarkEnv for cleanup
+resumeEnvToBase :: ResumeEnv backend -> BenchmarkEnv backend
+resumeEnvToBase env = BenchmarkEnv{handle = env.storeHandle}
+
+-- | Setup payload size benchmark environment
+setupPayloadSizeEnv ::
+    (EventStore backend, StoreConstraints backend IO) =>
+    BenchmarkRunner backend ->
+    IO (PayloadSizeEnv backend)
+setupPayloadSizeEnv runner = do
+    baseEnv <- setupEnv runner
+    preparePayloadSizeEnv baseEnv.handle
+
+-- | Convert PayloadSizeEnv back to BenchmarkEnv for cleanup
+payloadSizeEnvToBase :: PayloadSizeEnv backend -> BenchmarkEnv backend
+payloadSizeEnvToBase env = BenchmarkEnv{handle = env.storeHandle}
+
+-- | Setup filtering benchmark environment
+setupFilteringEnv ::
+    (EventStore backend, StoreConstraints backend IO) =>
+    BenchmarkRunner backend ->
+    IO (FilteringEnv backend)
+setupFilteringEnv runner = do
+    baseEnv <- setupEnv runner
+    prepareFilteringEnv baseEnv.handle
+
+-- | Convert FilteringEnv back to BenchmarkEnv for cleanup
+filteringEnvToBase :: FilteringEnv backend -> BenchmarkEnv backend
+filteringEnvToBase env = BenchmarkEnv{handle = env.storeHandle}

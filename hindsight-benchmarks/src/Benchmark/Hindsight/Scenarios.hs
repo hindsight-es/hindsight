@@ -21,10 +21,26 @@ module Benchmark.Hindsight.Scenarios (
 
     -- * Subscription Benchmarks
     module Benchmark.Hindsight.Scenarios.Subscription,
+
+    -- * Large Stream Benchmarks
+    module Benchmark.Hindsight.Scenarios.LargeStream,
+
+    -- * Resume (FromPosition) Benchmarks
+    module Benchmark.Hindsight.Scenarios.Resume,
+
+    -- * Payload Size Benchmarks
+    module Benchmark.Hindsight.Scenarios.PayloadSize,
+
+    -- * Filtering Benchmarks
+    module Benchmark.Hindsight.Scenarios.Filtering,
 ) where
 
 import Benchmark.Hindsight.Scenarios.CoalescerContention
 import Benchmark.Hindsight.Scenarios.Contention
+import Benchmark.Hindsight.Scenarios.Filtering
 import Benchmark.Hindsight.Scenarios.Insertion
+import Benchmark.Hindsight.Scenarios.LargeStream
+import Benchmark.Hindsight.Scenarios.PayloadSize
 import Benchmark.Hindsight.Scenarios.Read
+import Benchmark.Hindsight.Scenarios.Resume
 import Benchmark.Hindsight.Scenarios.Subscription

@@ -26,6 +26,10 @@ library
                     , Benchmark.Hindsight.Scenarios.Contention
                     , Benchmark.Hindsight.Scenarios.CoalescerContention
                     , Benchmark.Hindsight.Scenarios.Subscription
+                    , Benchmark.Hindsight.Scenarios.LargeStream
+                    , Benchmark.Hindsight.Scenarios.Resume
+                    , Benchmark.Hindsight.Scenarios.PayloadSize
+                    , Benchmark.Hindsight.Scenarios.Filtering
     build-depends:    base >= 4.20.1 && < 5
                     , criterion >= 1.6 && < 1.7
                     , deepseq >= 1.5 && < 1.6

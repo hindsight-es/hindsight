@@ -134,3 +134,84 @@ makeTombstone =
         TombstonePayload
             { marker = T.pack "end_of_test"
             }
+
+-- * Payload Size Events for Benchmarking
+
+-- | Small payload event (~50 bytes JSON)
+type SmallPayload = "small_payload"
+
+data SmallPayloadData = SmallPayloadData
+    { spId :: Int
+    }
+    deriving stock (Show, Eq, Generic)
+    deriving anyclass (FromJSON, ToJSON)
+
+instance Arbitrary SmallPayloadData where
+    arbitrary = SmallPayloadData <$> arbitrary
+
+type instance MaxVersion SmallPayload = 0
+type instance Versions SmallPayload = '[SmallPayloadData]
+instance Event SmallPayload
+instance MigrateVersion 0 SmallPayload
+
+-- | Medium payload event (~1KB JSON)
+type MediumPayload = "medium_payload"
+
+data MediumPayloadData = MediumPayloadData
+    { mpId :: Int
+    , mpData :: T.Text
+    -- ^ ~950 bytes of text to bring total to ~1KB
+    }
+    deriving stock (Show, Eq, Generic)
+    deriving anyclass (FromJSON, ToJSON)
+
+instance Arbitrary MediumPayloadData where
+    arbitrary = MediumPayloadData <$> arbitrary <*> arbitrary
+
+type instance MaxVersion MediumPayload = 0
+type instance Versions MediumPayload = '[MediumPayloadData]
+instance Event MediumPayload
+instance MigrateVersion 0 MediumPayload
+
+-- | Large payload event (~10KB JSON)
+type LargePayload = "large_payload"
+
+data LargePayloadData = LargePayloadData
+    { lpId :: Int
+    , lpBlob :: T.Text
+    -- ^ ~9.5KB of text to bring total to ~10KB
+    }
+    deriving stock (Show, Eq, Generic)
+    deriving anyclass (FromJSON, ToJSON)
+
+instance Arbitrary LargePayloadData where
+    arbitrary = LargePayloadData <$> arbitrary <*> arbitrary
+
+type instance MaxVersion LargePayload = 0
+type instance Versions LargePayload = '[LargePayloadData]
+instance Event LargePayload
+instance MigrateVersion 0 LargePayload
+
+-- | Helper to create a small payload event (~50 bytes)
+makeSmallPayload :: Int -> SomeLatestEvent
+makeSmallPayload i =
+    SomeLatestEvent (Proxy @SmallPayload) $
+        SmallPayloadData{spId = i}
+
+-- | Helper to create a medium payload event (~1KB)
+makeMediumPayload :: Int -> SomeLatestEvent
+makeMediumPayload i =
+    SomeLatestEvent (Proxy @MediumPayload) $
+        MediumPayloadData
+            { mpId = i
+            , mpData = T.replicate 950 (T.pack "x")
+            }
+
+-- | Helper to create a large payload event (~10KB)
+makeLargePayload :: Int -> SomeLatestEvent
+makeLargePayload i =
+    SomeLatestEvent (Proxy @LargePayload) $
+        LargePayloadData
+            { lpId = i
+            , lpBlob = T.replicate 9500 (T.pack "x")
+            }
