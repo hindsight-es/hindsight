@@ -109,6 +109,7 @@ See 'Hindsight.Store.PostgreSQL.Core.Schema' for complete schema DDL.
 module Hindsight.Store.PostgreSQL (
     newSQLStore,
     newSQLStoreWithProjections,
+    newSQLStoreWithCoalescer,
     shutdownSQLStore,
     SQLStoreHandle,
     getPool,
@@ -139,6 +140,7 @@ import Hasql.Session (Session)
 import Hasql.Transaction.Sessions qualified as Session
 import Hindsight.Projection (ProjectionId (..))
 import Hindsight.Store
+import Hindsight.Store.PostgreSQL.Coalescer (Coalescer, CoalescerConfig, canCoalesce, defaultCoalescerConfig, newCoalescer, shutdownCoalescer, submitWrite)
 import Hindsight.Store.PostgreSQL.Core.Schema (createSchema)
 import Hindsight.Store.PostgreSQL.Core.Types (SQLCursor (..), SQLStore, SQLStoreHandle (..), SyncProjectionRegistry)
 import Hindsight.Store.PostgreSQL.Events.Concurrency (checkVersions)
@@ -216,8 +218,37 @@ newSQLStoreWithProjections connectionString syncProjRegistry = do
             -- Create centralized notifier for efficient resource use
             notifier <- Subscription.startNotifier connectionString
 
-            -- Create store handle with notifier
-            pure $ SQLStoreHandle pool connectionString syncProjRegistry notifier
+            -- Create store handle with notifier (no write interceptor by default)
+            pure $ SQLStoreHandle pool connectionString syncProjRegistry notifier Nothing (pure ())
+
+{- | Create a PostgreSQL event store with write coalescing enabled.
+
+Write coalescing batches concurrent writes to the same stream into single
+transactions, dramatically improving performance under high contention.
+
+Only writes with 'Any' or 'StreamExists' expectations are coalesced.
+Writes with 'NoStream', 'ExactVersion', or 'ExactStreamVersion' bypass
+the coalescer and execute immediately (they cannot be safely batched).
+
+Example:
+@
+store <- newSQLStoreWithCoalescer connStr emptySyncProjectionRegistry defaultCoalescerConfig
+-- All insertEvents calls now go through the coalescer when possible
+@
+-}
+newSQLStoreWithCoalescer :: ByteString -> SyncProjectionRegistry -> CoalescerConfig -> IO SQLStoreHandle
+newSQLStoreWithCoalescer connectionString syncProjRegistry coalescerConfig = do
+    -- First create a regular store
+    baseStore <- newSQLStoreWithProjections connectionString syncProjRegistry
+
+    -- Create the coalescer
+    coalescer <- newCoalescer baseStore.pool syncProjRegistry coalescerConfig
+
+    -- Create write interceptor that uses the coalescer
+    let interceptor streamId events corrId = submitWrite coalescer streamId events corrId
+
+    -- Return store with interceptor and shutdown action
+    pure baseStore{writeInterceptor = Just interceptor, onShutdown = shutdownCoalescer coalescer}
 
 {- | PostgreSQL 'EventStore' instance.
 
@@ -308,10 +339,13 @@ insertEventsWithSyncProjections handle syncRegistry corrId (Transaction batches)
 {- | Shutdown the SQL store gracefully
 
 This function should be called before releasing the connection pool.
-It shuts down the event dispatcher used by all subscriptions.
+It shuts down the event dispatcher used by all subscriptions and any
+configured coalescer.
 -}
 shutdownSQLStore :: SQLStoreHandle -> IO ()
 shutdownSQLStore handle = do
+    -- Run any additional shutdown actions (e.g., coalescer cleanup)
+    handle.onShutdown
     -- Shutdown the notifier
     Subscription.shutdownNotifier handle.notifier
 

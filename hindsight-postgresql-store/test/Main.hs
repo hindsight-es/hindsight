@@ -10,10 +10,13 @@ import Data.Map.Strict ()
 import Database.Postgres.Temp qualified as Temp
 import Hasql.Pool qualified as Pool
 import Hindsight.Store ()
-import Hindsight.Store.PostgreSQL (SQLStore, getPool, newSQLStore, shutdownSQLStore)
+import Hindsight.Store.PostgreSQL.Coalescer (defaultCoalescerConfig)
+import Hindsight.Store.PostgreSQL.Projections.Sync (emptySyncProjectionRegistry)
+import Hindsight.Store.PostgreSQL (SQLStore, getPool, newSQLStore, newSQLStoreWithCoalescer, shutdownSQLStore)
 import Hindsight.Store.PostgreSQL.Core.Schema qualified as SQLStore
 import System.Timeout (timeout)
 import Test.Hindsight.Store
+import Test.Hindsight.Store.PostgreSQL.CoalescerTests qualified
 import Test.Hindsight.Store.PostgreSQL.ParseErrorTests qualified
 import Test.Hindsight.Store.PostgreSQL.StreamHeadCorrectnessTest qualified
 import Test.Hindsight.Store.PostgreSQL.SyncProjectionStateTests qualified
@@ -179,6 +182,87 @@ sqlStoreRunnerNoTimeout =
                             Right _ -> pure ()
         }
 
+-- SQL store test runner with coalescer enabled
+sqlStoreRunnerWithCoalescer :: EventStoreTestRunner SQLStore
+sqlStoreRunnerWithCoalescer =
+    EventStoreTestRunner
+        { withStore = \action ->
+            void $
+                let config =
+                        Temp.defaultConfig
+                            <> mempty
+                                { Temp.postgresConfigFile =
+                                    [ ("log_min_messages", "FATAL")
+                                    , ("log_min_error_statement", "FATAL")
+                                    , ("client_min_messages", "ERROR")
+                                    ]
+                                }
+                 in Temp.withConfig config $ \db -> do
+                        let connStr = Temp.toConnectionString db
+                        -- Create store WITH coalescer enabled
+                        store <- newSQLStoreWithCoalescer connStr emptySyncProjectionRegistry defaultCoalescerConfig
+                        Pool.use (getPool store) SQLStore.createSchema >>= \case
+                            Left err -> assertFailure $ "Failed to initialize schema: " <> show err
+                            Right () -> pure ()
+                        result <- try $ do
+                            threadDelay 10000
+                            timeout 10_000_000 $ action store
+                        -- Shutdown includes coalescer cleanup
+                        shutdownSQLStore store
+                        Pool.release (getPool store)
+                        let debugTest = do
+                                putStrLn $ "Connection string: " <> show connStr
+                                putStrLn "Pausing for debugging. Press Ctrl+C to exit."
+                                threadDelay (3600 * 1000000)
+                        case result of
+                            Left (err :: SomeException) -> do
+                                putStrLn $ "Test failed: " <> show err
+                                debugTest
+                                throwIO err
+                            Right Nothing -> do
+                                putStrLn "Test timed out."
+                                debugTest
+                                error "Test timed out."
+                            Right (Just _) -> pure ()
+        , withStores = \n action ->
+            void $
+                let config =
+                        Temp.defaultConfig
+                            <> mempty
+                                { Temp.postgresConfigFile =
+                                    [ ("log_min_messages", "FATAL")
+                                    , ("log_min_error_statement", "FATAL")
+                                    , ("client_min_messages", "ERROR")
+                                    ]
+                                }
+                 in Temp.withConfig config $ \db -> do
+                        let connStr = Temp.toConnectionString db
+                        -- Create N stores WITH coalescer enabled
+                        stores <- replicateM n (newSQLStoreWithCoalescer connStr emptySyncProjectionRegistry defaultCoalescerConfig)
+
+                        -- Initialize schema once with first store
+                        case stores of
+                            (firstStore : _) ->
+                                Pool.use (getPool firstStore) SQLStore.createSchema >>= \case
+                                    Left err -> assertFailure $ "Failed to initialize schema: " <> show err
+                                    Right () -> pure ()
+                            [] -> assertFailure "No stores created"
+
+                        result <- try $ do
+                            threadDelay 10000
+                            timeout 10_000_000 $ action stores
+
+                        -- Shutdown all stores gracefully (includes coalescer cleanup)
+                        forM_ stores $ \store -> do
+                            shutdownSQLStore store
+                            Pool.release (getPool store)
+
+                        case result of
+                            Left (err :: SomeException) -> throwIO err
+                            Right Nothing -> error "Test timed out."
+                            Right (Just _) -> pure ()
+        }
+
 sqlStoreTests :: IO TestTree
 sqlStoreTests = do
     return $
@@ -192,6 +276,7 @@ sqlStoreTests = do
             , testGroup
                 "PostgreSQL-Specific Tests"
                 [ Test.Hindsight.Store.PostgreSQL.StreamHeadCorrectnessTest.tests
+                , Test.Hindsight.Store.PostgreSQL.CoalescerTests.coalescerTests
                 ]
             , testGroup
                 "Projection Tests"
@@ -200,6 +285,13 @@ sqlStoreTests = do
                 , Test.Hindsight.SyncProjection.syncProjectionTests
                 ]
             , Test.Hindsight.Store.PostgreSQL.ParseErrorTests.tests
+            , testGroup
+                "With Coalescer Enabled"
+                [ testGroup "Generic Store Tests (Coalescer)" (genericEventStoreTests sqlStoreRunnerWithCoalescer)
+                , testGroup "Multi-Instance Tests (Coalescer)" (multiInstanceTests sqlStoreRunnerWithCoalescer)
+                , testGroup "Stress Tests (Coalescer)" (stressTests sqlStoreRunnerWithCoalescer)
+                , propertyTests sqlStoreRunnerWithCoalescer
+                ]
             ]
 
 main :: IO ()

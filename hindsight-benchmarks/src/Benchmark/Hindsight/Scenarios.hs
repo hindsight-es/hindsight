@@ -16,10 +16,14 @@ module Benchmark.Hindsight.Scenarios (
     -- * Contention Benchmarks
     module Benchmark.Hindsight.Scenarios.Contention,
 
+    -- * Coalescer Contention Benchmarks
+    module Benchmark.Hindsight.Scenarios.CoalescerContention,
+
     -- * Subscription Benchmarks
     module Benchmark.Hindsight.Scenarios.Subscription,
 ) where
 
+import Benchmark.Hindsight.Scenarios.CoalescerContention
 import Benchmark.Hindsight.Scenarios.Contention
 import Benchmark.Hindsight.Scenarios.Insertion
 import Benchmark.Hindsight.Scenarios.Read

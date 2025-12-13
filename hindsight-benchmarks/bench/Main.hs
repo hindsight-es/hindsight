@@ -13,11 +13,14 @@ module Main where
 
 import Benchmark.Hindsight.Runner
 import Benchmark.Hindsight.Scenarios
+import Benchmark.Hindsight.Scenarios.CoalescerContention (CoalescerEnv (..))
+import Benchmark.Hindsight.Scenarios.CoalescerContention qualified as Coalescer
 import Criterion.Types (Config (..))
 import Hindsight.Store (EventStore, StoreConstraints)
 import Hindsight.Store.KurrentDB (KurrentStore)
 import Hindsight.Store.Memory (MemoryStore)
 import Hindsight.Store.PostgreSQL (SQLStore)
+import Hindsight.Store.PostgreSQL.Coalescer (shutdownCoalescer)
 import Test.KurrentDB.Tmp (PoolConfig (..), defaultPoolConfig, withPool)
 
 main :: IO ()
@@ -74,7 +77,28 @@ main = do
                 , envWithCleanup (setupEnv memRunner) (cleanupEnv memRunner) $
                     \ ~env -> bgroup "Memory" $ subscriptionBenchmarks @MemoryStore env
                 ]
+            , -- Coalescer contention benchmarks (PostgreSQL only)
+              -- Compares performance with and without write coalescing
+              bgroup
+                "coalescer-contention"
+                [ envWithCleanup (setupCoalescerEnvWith pgRunner) (cleanupCoalescerEnvWith pgRunner) $
+                    \ ~coalescerEnv -> bgroup "PostgreSQL" $ coalescerContentionBenchmarks coalescerEnv
+                ]
             ]
+
+-- | Setup coalescer environment from PostgreSQL runner
+setupCoalescerEnvWith :: BenchmarkRunner SQLStore -> IO CoalescerEnv
+setupCoalescerEnvWith runner = do
+    baseEnv <- setupEnv runner
+    Coalescer.setupCoalescerEnv baseEnv
+
+-- | Cleanup coalescer environment (shuts down coalescer AND underlying store)
+cleanupCoalescerEnvWith :: BenchmarkRunner SQLStore -> CoalescerEnv -> IO ()
+cleanupCoalescerEnvWith runner coalescerEnv = do
+    -- First shutdown coalescer
+    shutdownCoalescer coalescerEnv.ceCoalescer
+    -- Then cleanup the underlying PostgreSQL store
+    cleanupEnv runner $ BenchmarkEnv{handle = coalescerEnv.ceStore}
 
 -- | Benchmark configuration
 benchConfig :: Config

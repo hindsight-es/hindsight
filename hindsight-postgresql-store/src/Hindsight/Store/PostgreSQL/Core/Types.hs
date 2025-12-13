@@ -22,6 +22,9 @@ module Hindsight.Store.PostgreSQL.Core.Types (
     SQLStoreHandle (..),
     Notifier (..),
 
+    -- * Write interception (for coalescing)
+    WriteInterceptor,
+
     -- * Cursors
     SQLCursor (..),
     ExtendedSQLCursor (..),
@@ -43,12 +46,24 @@ import Data.Int (Int32, Int64)
 import Data.Map (Map)
 import GHC.Generics (Generic)
 import Hasql.Pool (Pool)
+import Hindsight.Events (SomeLatestEvent)
 import Hindsight.Projection (ProjectionId (..))
 import Hindsight.Projection.Matching (ProjectionHandlers (..))
-import Hindsight.Store (BackendHandle, Cursor, StreamVersion)
+import Hindsight.Store (BackendHandle, CorrelationId, Cursor, InsertionResult, StreamId, StreamVersion)
 
 -- | Phantom type representing the PostgreSQL storage backend.
 data SQLStore
+
+{- | Write interceptor for coalescing writes.
+
+This is a function that can intercept single-stream writes and handle them
+differently (e.g., batching them together). Returns the insertion result.
+-}
+type WriteInterceptor =
+    StreamId ->
+    [SomeLatestEvent] ->
+    Maybe CorrelationId ->
+    IO (InsertionResult SQLStore)
 
 {- | A handle to the notification broadcaster.
 It holds the channel to send ticks on and the thread that listens to Postgres.
@@ -80,6 +95,10 @@ data SQLStoreHandle = SQLStoreHandle
     -- ^ Sync projections to execute with insertions
     , notifier :: !Notifier
     -- ^ Centralized notifier for subscriptions
+    , writeInterceptor :: !(Maybe WriteInterceptor)
+    -- ^ Optional write interceptor for coalescing (Nothing = direct writes)
+    , onShutdown :: !(IO ())
+    -- ^ Additional cleanup action to run on shutdown (e.g., coalescer cleanup)
     }
 
 {- | Position cursor for PostgreSQL event store.
