@@ -22,13 +22,18 @@ module Test.KurrentDB.Tmp (
     defaultPoolConfig,
     withPool,
     withInstance,
+
+    -- * Non-bracket Pool API (for criterion benchmarks)
+    acquireInstance,
+    releaseInstance,
+    Instance (..),
 ) where
 
 import Control.Exception (bracket)
 import System.Random (randomRIO)
 import Test.KurrentDB.Tmp.Instance (Instance (..), KurrentDBConfig (..))
 import Test.KurrentDB.Tmp.Instance qualified as Instance
-import Test.KurrentDB.Tmp.Pool (Pool, PoolConfig (..), defaultPoolConfig, withInstance, withPool)
+import Test.KurrentDB.Tmp.Pool (Pool, PoolConfig (..), acquireInstance, defaultPoolConfig, releaseInstance, withInstance, withPool)
 
 {- | Run action with a temporary KurrentDB Docker container.
 

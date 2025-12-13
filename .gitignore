@@ -10,8 +10,12 @@ deps/.env
 CLAUDE.md
 *.log
 *.eventlog
-hindsight/benchmark-results
-hindsight/benchmar-report.html
+# Benchmark outputs
+**/benchmark-report.html
+**/benchmark-results.csv
+
+# Repomix outputs
+**/repomix-output.xml
 
 # Website build artifacts
 website/_site/
