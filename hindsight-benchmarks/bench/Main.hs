@@ -124,6 +124,16 @@ main = do
                 , envWithCleanup (setupFilteringEnv memRunner) (cleanupEnv memRunner . filteringEnvToBase) $
                     \ ~env -> bgroup "Memory" $ filteringBenchmarks @MemoryStore env
                 ]
+            , -- Subscription scaling benchmarks (PostgreSQL vs KurrentDB only)
+              -- Tests how subscription performance scales with concurrent subscribers
+              -- Memory store excluded - STM-based subscriptions not meaningful for comparison
+              bgroup
+                "subscription-scaling"
+                [ envWithCleanup (setupEnv pgRunner) (cleanupEnv pgRunner) $
+                    \ ~env -> bgroup "PostgreSQL" $ subscriptionScalingBenchmarks @SQLStore env
+                , envWithCleanup (setupEnv kdbRunner) (cleanupEnv kdbRunner) $
+                    \ ~env -> bgroup "KurrentDB" $ subscriptionScalingBenchmarks @KurrentStore env
+                ]
             ]
 
 -- | Setup coalescer environment from PostgreSQL runner

@@ -30,6 +30,7 @@ library
                     , Benchmark.Hindsight.Scenarios.Resume
                     , Benchmark.Hindsight.Scenarios.PayloadSize
                     , Benchmark.Hindsight.Scenarios.Filtering
+                    , Benchmark.Hindsight.Scenarios.SubscriptionScaling
     build-depends:    base >= 4.20.1 && < 5
                     , criterion >= 1.6 && < 1.7
                     , deepseq >= 1.5 && < 1.6

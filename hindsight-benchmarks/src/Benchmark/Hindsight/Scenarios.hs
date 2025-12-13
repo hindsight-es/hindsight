@@ -33,6 +33,9 @@ module Benchmark.Hindsight.Scenarios (
 
     -- * Filtering Benchmarks
     module Benchmark.Hindsight.Scenarios.Filtering,
+
+    -- * Subscription Scaling Benchmarks
+    module Benchmark.Hindsight.Scenarios.SubscriptionScaling,
 ) where
 
 import Benchmark.Hindsight.Scenarios.CoalescerContention
@@ -44,3 +47,4 @@ import Benchmark.Hindsight.Scenarios.PayloadSize
 import Benchmark.Hindsight.Scenarios.Read
 import Benchmark.Hindsight.Scenarios.Resume
 import Benchmark.Hindsight.Scenarios.Subscription
+import Benchmark.Hindsight.Scenarios.SubscriptionScaling
