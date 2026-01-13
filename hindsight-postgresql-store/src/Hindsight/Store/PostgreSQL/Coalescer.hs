@@ -144,7 +144,7 @@ shutdownCoalescer Coalescer{..} = do
 -- semantics silently violated.
 canCoalesce :: ExpectedVersion SQLStore -> Bool
 canCoalesce Any = True
-canCoalesce StreamExists = True -- BUG: Should be False (see testOnlyAnyShouldBeCoalescable)
+canCoalesce StreamExists = False
 canCoalesce NoStream = False
 canCoalesce (ExactVersion _) = False
 canCoalesce (ExactStreamVersion _) = False
