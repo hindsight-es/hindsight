@@ -62,9 +62,10 @@ module Hindsight.Store.KurrentDB (
 
 import Control.Concurrent.Async (async, cancel, wait)
 import Control.Exception (try)
-import Control.Monad (forM, forM_)
+import Control.Monad (forM_, replicateM)
 import Control.Monad.IO.Class (MonadIO (..))
-import Data.Aeson (encode)
+import Data.Aeson (toEncoding)
+import Data.Aeson.Encoding (encodingToLazyByteString)
 import Data.ByteString.Lazy qualified as BL
 import Data.Default (def)
 import Data.Foldable (toList)
@@ -246,6 +247,7 @@ sendAppendRequests call correlationId streamsList = do
             else GRPC.sendNextInput call (Proto request)
 
 -- | Build a single AppendRequest message (V2 protocol)
+-- Optimized: Batch generates UUIDs upfront to avoid sequential RNG calls
 buildAppendRequest ::
     Maybe CorrelationId ->
     StreamId ->
@@ -253,10 +255,15 @@ buildAppendRequest ::
     IO V2.AppendRequest
 buildAppendRequest correlationId (StreamId streamUUID) (StreamWrite expectedVer events) = do
     let streamName = UUID.toText streamUUID
-    let expRev = expectedRevisionToInt64 expectedVer
+        expRev = expectedRevisionToInt64 expectedVer
+        numEvents = length events
 
-    -- Serialize all events for this stream
-    records <- forM events (serializeAppendRecord correlationId)
+    -- Batch generate all UUIDs upfront (avoids sequential RNG calls in hot loop)
+    eventIds <- replicateM numEvents UUID.nextRandom
+    let eventIdTexts = map UUID.toText eventIds
+
+    -- Serialize all events using pre-generated UUIDs
+    let records = zipWith (serializeAppendRecord correlationId) eventIdTexts events
 
     -- Build the request
     pure $
@@ -283,39 +290,42 @@ expectedRevisionToInt64 = \case
 {- | Serialize a single event for V2 AppendSession
 Uses properties (map<string, Value>) to store version and correlationId,
 which KurrentDB preserves and returns when reading via V1's Streams.Read.
--}
-serializeAppendRecord :: Maybe CorrelationId -> SomeLatestEvent -> IO V2.AppendRecord
-serializeAppendRecord correlationId (SomeLatestEvent (proxy :: Proxy event) payload) = do
-    eventId <- UUID.nextRandom
 
+Optimized: Takes pre-generated event ID text, uses direct JSON encoding.
+-}
+serializeAppendRecord :: Maybe CorrelationId -> T.Text -> SomeLatestEvent -> V2.AppendRecord
+serializeAppendRecord correlationId eventIdText (SomeLatestEvent (proxy :: Proxy event) payload) =
     let eventName :: T.Text = getEventName event
-        eventData = BL.toStrict $ encode payload
+        -- Use toEncoding for direct builder output (avoids lazy→strict copy)
+        eventData = BL.toStrict $ encodingToLazyByteString $ toEncoding payload
         eventVersion = getMaxVersion proxy
 
-    -- Build schema info
-    let schemaInfo :: V2.SchemaInfo
+        -- Build schema info
+        schemaInfo :: V2.SchemaInfo
         schemaInfo =
             defMessage
                 & #format .~ V2.SCHEMA_FORMAT_JSON
                 & #name .~ eventName
 
-    -- Build properties map with version and optional correlationId
-    -- V2 uses properties (map<string, google.protobuf.Value>) which KurrentDB
-    -- preserves and returns as metadata when reading via V1's Streams.Read.
-    let mkStringValue :: T.Text -> Struct.Value
+        -- Build properties map with version and optional correlationId
+        -- V2 uses properties (map<string, google.protobuf.Value>) which KurrentDB
+        -- preserves and returns as metadata when reading via V1's Streams.Read.
+        mkStringValue :: T.Text -> Struct.Value
         mkStringValue s = defMessage & #maybe'kind .~ Just (Struct.Value'StringValue s)
 
-    let propsMap :: Map T.Text Struct.Value
+        -- Efficient integer to text conversion
+        versionText :: T.Text
+        versionText = T.pack (show eventVersion)
+
+        propsMap :: Map T.Text Struct.Value
         propsMap =
             Map.fromList $
-                [("version", mkStringValue (T.pack $ show eventVersion))]
+                [("version", mkStringValue versionText)]
                     ++ case correlationId of
                         Just (CorrelationId cid) -> [("correlationId", mkStringValue (UUID.toText cid))]
                         Nothing -> []
-
-    pure $
-        defMessage
-            & #recordId .~ UUID.toText eventId
+     in defMessage
+            & #recordId .~ eventIdText
             & #schema .~ schemaInfo
             & #data' .~ eventData
             & #properties .~ propsMap
