@@ -220,6 +220,65 @@ testEventPersistence store = withCoalescer store $ \coalescer -> do
     events <- readIORef receivedEvents
     assertEqual "Should have 3 user events" 3 (length events)
 
+-- | Test that only 'Any' expectation is coalescable
+--
+-- The coalescer always executes batches with 'Any' expectation, so only
+-- writes that originally had 'Any' can be safely coalesced without
+-- violating their version semantics.
+--
+-- BUG: Currently canCoalesce StreamExists = True, but StreamExists
+-- semantics would be violated if coalesced (stream might not exist,
+-- but write would succeed because batch uses Any).
+testOnlyAnyShouldBeCoalescable :: IO ()
+testOnlyAnyShouldBeCoalescable = do
+    -- Any: No version check, safe to batch
+    assertEqual "Any should be coalescable" True (canCoalesce Any)
+
+    -- StreamExists: "Stream must exist" - would be violated by Any
+    -- BUG: Currently returns True
+    assertEqual "StreamExists should NOT be coalescable" False (canCoalesce StreamExists)
+
+    -- These correctly return False
+    assertEqual "NoStream should not be coalescable" False (canCoalesce NoStream)
+    assertEqual "ExactStreamVersion should not be coalescable" False (canCoalesce (ExactStreamVersion 5))
+
+-- | Integration test: coalescer writes to non-existent stream succeed
+--
+-- This demonstrates the semantic issue: the coalescer always uses 'Any'
+-- expectation internally, so writes to non-existent streams succeed.
+-- Compare this to direct insertEvents with StreamExists, which correctly fails.
+--
+-- If canCoalesce StreamExists returned True and the coalescer were wired up,
+-- callers expecting StreamExists semantics would have those silently violated.
+testCoalescerIgnoresStreamExistence :: SQLStoreHandle -> IO ()
+testCoalescerIgnoresStreamExistence store = withCoalescer store $ \coalescer -> do
+    -- Create a stream ID but DON'T create the stream
+    nonExistentStream <- StreamId <$> UUID.nextRandom
+
+    -- Direct write with StreamExists should FAIL (stream doesn't exist)
+    directResult <-
+        insertEvents @SQLStore store Nothing $
+            Transaction (Map.singleton nonExistentStream (StreamWrite StreamExists [makeUserEvent 1]))
+
+    case directResult of
+        FailedInsertion _ -> pure () -- Expected: StreamExists fails on non-existent stream
+        SuccessfulInsertion _ ->
+            assertFailure "Direct StreamExists write to non-existent stream should fail"
+
+    -- Coalescer write SUCCEEDS (uses Any internally, ignoring stream existence)
+    -- This is the semantic violation: if StreamExists writes were routed here,
+    -- they would succeed when they should fail.
+    coalescerResult <- submitWrite coalescer nonExistentStream [makeUserEvent 2] Nothing
+
+    case coalescerResult of
+        SuccessfulInsertion _ ->
+            -- This demonstrates the bug: coalescer ignores stream existence
+            -- If canCoalesce StreamExists = True led to routing here, semantics would be violated
+            pure ()
+        FailedInsertion err ->
+            assertFailure $
+                "Coalescer write unexpectedly failed (it should use Any): " ++ show err
+
 -- | All coalescer tests
 coalescerTests :: TestTree
 coalescerTests =
@@ -239,4 +298,8 @@ coalescerTests =
             withTempPostgreSQL defaultConfig testEventOrdering
         , testCase "Events are persisted correctly" $
             withTempPostgreSQL defaultConfig testEventPersistence
+        , testCase "Only Any expectation should be coalescable" $
+            testOnlyAnyShouldBeCoalescable
+        , testCase "Coalescer ignores stream existence (uses Any)" $
+            withTempPostgreSQL defaultConfig testCoalescerIgnoresStreamExistence
         ]

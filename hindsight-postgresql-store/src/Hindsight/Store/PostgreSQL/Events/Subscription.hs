@@ -209,8 +209,8 @@ subscribe handle matcher selector = do
         tickChannel <- atomically $ dupTChan (notifierChannel (notifier handle))
 
         let initialCursor = case selector.startupPosition of
-                FromBeginning -> SQLCursor (-1) (-1)
-                FromPosition cursor -> cursor
+                FromBeginning -> Nothing
+                FromPosition cursor -> Just cursor
 
         -- Extract event names from matcher for server-side filtering
         let eventNames = matcherEventNames matcher
@@ -226,11 +226,12 @@ subscribe handle matcher selector = do
                 }
 
 -- | The main loop for an individual subscriber worker.
+-- Uses Maybe SQLCursor where Nothing = "from beginning" (no cursor filter in SQL)
 workerLoop ::
     (MonadUnliftIO m) =>
     Pool ->
     TChan () ->
-    SQLCursor ->
+    Maybe SQLCursor ->
     -- | Event names to filter by (from EventMatcher)
     [Text] ->
     EventMatcher ts SQLStore m ->
@@ -240,8 +241,8 @@ workerLoop pool tickChannel initialCursor eventNames matcher selector = do
     cursorRef <- newIORef initialCursor
     let batchSize = 1000 -- A configurable batch size would be better
     let loop = do
-            cursor <- readIORef cursorRef
-            batch <- fetchEventBatch pool cursor batchSize eventNames selector
+            maybeCursor <- readIORef cursorRef
+            batch <- fetchEventBatch pool maybeCursor batchSize eventNames selector
 
             if null batch
                 then do
@@ -251,7 +252,8 @@ workerLoop pool tickChannel initialCursor eventNames matcher selector = do
                 else do
                     -- Process the batch of events
                     (newCursor, shouldContinue) <- processEventBatch matcher batch
-                    writeIORef cursorRef newCursor
+                    -- After first batch, always use Just cursor for subsequent fetches
+                    writeIORef cursorRef (Just newCursor)
                     -- Only continue if handler didn't return Stop
                     if shouldContinue
                         then loop
@@ -276,23 +278,33 @@ data EventData = EventData
 
 {- | Fetches a batch of events from the database using the given selector.
 The eventNames list is used for server-side filtering to avoid fetching unwanted events.
+Uses Maybe SQLCursor: Nothing = fetch from beginning, Just cursor = fetch after cursor.
 -}
 fetchEventBatch ::
     (MonadIO m) =>
     Pool ->
-    SQLCursor ->
+    Maybe SQLCursor ->
     Int ->
     -- | Event names to filter by (from EventMatcher)
     [Text] ->
     EventSelector SQLStore ->
     m [EventData]
-fetchEventBatch pool cursor limit eventNames selector = liftIO $ do
-    let (sql, params) = case selector.streamId of
-            AllStreams -> (allStreamsSqlFiltered, allStreamsEncoderFiltered)
-            SingleStream _ -> (singleStreamSqlFiltered, singleStreamEncoderFiltered)
-
-        statement = Statement sql params decoder True
-        runSession = Session.statement (cursor, limit, eventNames, selector) statement
+fetchEventBatch pool maybeCursor limit eventNames selector = liftIO $ do
+    runSession <- case maybeCursor of
+        Nothing ->
+            -- From beginning: no cursor filter
+            let (sql, params) = case selector.streamId of
+                    AllStreams -> (allStreamsSqlFromBeginning, allStreamsEncoderFromBeginning)
+                    SingleStream _ -> (singleStreamSqlFromBeginning, singleStreamEncoderFromBeginning)
+                statement = Statement sql params decoder True
+             in pure $ Session.statement (limit, eventNames, selector) statement
+        Just cursor ->
+            -- Resume from position: include cursor filter
+            let (sql, params) = case selector.streamId of
+                    AllStreams -> (allStreamsSqlFiltered, allStreamsEncoderFiltered)
+                    SingleStream _ -> (singleStreamSqlFiltered, singleStreamEncoderFiltered)
+                statement = Statement sql params decoder True
+             in pure $ Session.statement (cursor, limit, eventNames, selector) statement
 
     Pool.use pool runSession >>= \case
         Right events -> pure events
@@ -318,15 +330,51 @@ fetchEventBatch pool cursor limit eventNames selector = liftIO $ do
 
 -- SQL statements and encoders
 
-{- | Base SQL for event queries.
-Uses server-side filtering on event_name via = ANY($4) for efficient filtering.
-The event_name filter leverages the idx_events_transaction_event_name index.
+--------------------------------------------------------------------------------
+-- "From Beginning" SQL (no cursor comparison - used for initial fetch)
+--------------------------------------------------------------------------------
+
+{- | Base SQL for "from beginning" queries.
+No cursor comparison, just filters by safe transaction and event name.
+-}
+baseSqlFromBeginning :: ByteString
+baseSqlFromBeginning =
+    "SELECT transaction_xid8::text::bigint, seq_no, event_id, stream_id, correlation_id, created_at, event_name, event_version, payload, stream_version "
+        <> "FROM events "
+        <> "WHERE transaction_xid8 < get_safe_transaction_xid8() "
+        <> "AND event_name = ANY($2) "
+
+allStreamsSqlFromBeginning :: ByteString
+allStreamsSqlFromBeginning = baseSqlFromBeginning <> "ORDER BY transaction_xid8, seq_no LIMIT $1"
+
+singleStreamSqlFromBeginning :: ByteString
+singleStreamSqlFromBeginning = baseSqlFromBeginning <> "AND stream_id = $3 ORDER BY transaction_xid8, seq_no LIMIT $1"
+
+-- | Encoder for all-streams "from beginning" query: (limit, eventNames, selector)
+allStreamsEncoderFromBeginning :: E.Params (Int, [Text], EventSelector SQLStore)
+allStreamsEncoderFromBeginning =
+    contramap (\(l, _, _) -> fromIntegral l) (E.param (E.nonNullable E.int4))
+        <> contramap (\(_, names, _) -> Vector.fromList names) (E.param (E.nonNullable (E.foldableArray (E.nonNullable E.text))))
+
+-- | Encoder for single-stream "from beginning" query: (limit, eventNames, selector)
+singleStreamEncoderFromBeginning :: E.Params (Int, [Text], EventSelector SQLStore)
+singleStreamEncoderFromBeginning =
+    contramap (\(l, _, _) -> fromIntegral l) (E.param (E.nonNullable E.int4))
+        <> contramap (\(_, names, _) -> Vector.fromList names) (E.param (E.nonNullable (E.foldableArray (E.nonNullable E.text))))
+        <> contramap (\(_, _, s) -> case s.streamId of SingleStream (StreamId sid) -> sid; _ -> error "impossible") (E.param (E.nonNullable E.uuid))
+
+--------------------------------------------------------------------------------
+-- "Resume From Position" SQL (with cursor comparison - uses index on xid8)
+--------------------------------------------------------------------------------
+
+{- | Base SQL for "resume from position" queries.
+Uses cursor comparison with xid8 directly (parameter cast, not column cast) for index usage.
 -}
 baseSqlFiltered :: ByteString
 baseSqlFiltered =
     "SELECT transaction_xid8::text::bigint, seq_no, event_id, stream_id, correlation_id, created_at, event_name, event_version, payload, stream_version "
         <> "FROM events "
-        <> "WHERE (transaction_xid8::text::bigint, seq_no) > ($1, $2) "
+        <> "WHERE (transaction_xid8, seq_no) > ($1::text::xid8, $2) "
         <> "AND transaction_xid8 < get_safe_transaction_xid8() "
         <> "AND event_name = ANY($4) "
 
@@ -336,16 +384,18 @@ allStreamsSqlFiltered = baseSqlFiltered <> "ORDER BY transaction_xid8, seq_no LI
 singleStreamSqlFiltered :: ByteString
 singleStreamSqlFiltered = baseSqlFiltered <> "AND stream_id = $5 ORDER BY transaction_xid8, seq_no LIMIT $3"
 
+-- | Encoder for all-streams filtered query: (cursor, limit, eventNames, selector)
 allStreamsEncoderFiltered :: E.Params (SQLCursor, Int, [Text], EventSelector SQLStore)
 allStreamsEncoderFiltered =
-    contramap (\(c, _, _, _) -> c.transactionXid8) (E.param (E.nonNullable E.int8))
+    contramap (\(c, _, _, _) -> pack (show c.transactionXid8)) (E.param (E.nonNullable E.text))
         <> contramap (\(c, _, _, _) -> c.sequenceNo) (E.param (E.nonNullable E.int4))
         <> contramap (\(_, l, _, _) -> fromIntegral l) (E.param (E.nonNullable E.int4))
         <> contramap (\(_, _, names, _) -> Vector.fromList names) (E.param (E.nonNullable (E.foldableArray (E.nonNullable E.text))))
 
+-- | Encoder for single-stream filtered query: (cursor, limit, eventNames, selector)
 singleStreamEncoderFiltered :: E.Params (SQLCursor, Int, [Text], EventSelector SQLStore)
 singleStreamEncoderFiltered =
-    contramap (\(c, _, _, _) -> c.transactionXid8) (E.param (E.nonNullable E.int8))
+    contramap (\(c, _, _, _) -> pack (show c.transactionXid8)) (E.param (E.nonNullable E.text))
         <> contramap (\(c, _, _, _) -> c.sequenceNo) (E.param (E.nonNullable E.int4))
         <> contramap (\(_, l, _, _) -> fromIntegral l) (E.param (E.nonNullable E.int4))
         <> contramap (\(_, _, names, _) -> Vector.fromList names) (E.param (E.nonNullable (E.foldableArray (E.nonNullable E.text))))

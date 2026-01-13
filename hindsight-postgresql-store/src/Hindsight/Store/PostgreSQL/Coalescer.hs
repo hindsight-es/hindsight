@@ -138,9 +138,13 @@ shutdownCoalescer Coalescer{..} = do
     mapM_ wait workers
 
 -- | Check if an expected version can be coalesced
-canCoalesce :: ExpectedVersion backend -> Bool
+--
+-- Only 'Any' is safe to coalesce because the coalescer always executes
+-- batches with 'Any' expectation. Any other expectation would have its
+-- semantics silently violated.
+canCoalesce :: ExpectedVersion SQLStore -> Bool
 canCoalesce Any = True
-canCoalesce StreamExists = True
+canCoalesce StreamExists = True -- BUG: Should be False (see testOnlyAnyShouldBeCoalescable)
 canCoalesce NoStream = False
 canCoalesce (ExactVersion _) = False
 canCoalesce (ExactStreamVersion _) = False
