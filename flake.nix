@@ -187,6 +187,13 @@
             python3Packages.myst-parser
           ];
 
+          # Benchmark analysis tools
+          benchmarkTools = with pkgs; [
+            python3Packages.pandas
+            python3Packages.matplotlib
+            # mermaid-cli for diagrams requires chromium - optional
+          ];
+
           ciTools = coreBuildInputs ++ docsBuildInputs ++ (with pkgs; [
             haskellPackages.fourmolu
             haskellPackages.weeder
@@ -196,7 +203,7 @@
           # Full development shell (with hls and others)
           default = haskellPackages.shellFor {
             packages = hindsightPackages;
-            buildInputs = ciTools ++ (with pkgs; [
+            buildInputs = ciTools ++ benchmarkTools ++ (with pkgs; [
               git
               haskellPackages.haskell-language-server
               jq
