@@ -1,0 +1,31 @@
+{
+  "name": "hindsight-benchmarks-js",
+  "version": "1.0.0",
+  "description": "NodeJS benchmarks for KurrentDB comparison with Haskell bindings",
+  "type": "module",
+  "scripts": {
+    "build": "tsc",
+    "bench": "npm run build && node dist/runner.js",
+    "bench:insertion": "npm run build && node dist/runner.js --scenario insertion",
+    "bench:read": "npm run build && node dist/runner.js --scenario read",
+    "bench:contention": "npm run build && node dist/runner.js --scenario contention",
+    "bench:subscription": "npm run build && node dist/runner.js --scenario subscription",
+    "bench:large-stream": "npm run build && node dist/runner.js --scenario large-stream",
+    "bench:resume": "npm run build && node dist/runner.js --scenario resume",
+    "bench:payload-size": "npm run build && node dist/runner.js --scenario payload-size",
+    "bench:filtering": "npm run build && node dist/runner.js --scenario filtering"
+  },
+  "dependencies": {
+    "@eventstore/db-client": "^6.2.1",
+    "tinybench": "^2.6.0",
+    "uuid": "^9.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "@types/uuid": "^9.0.7",
+    "typescript": "^5.3.3"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}
