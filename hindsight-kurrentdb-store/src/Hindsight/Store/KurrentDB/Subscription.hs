@@ -32,10 +32,12 @@ import Data.Proxy (Proxy (..))
 import Data.String (fromString)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as Text
+import Data.Text.Lazy qualified as TL
+import Data.Text.Lazy.Builder qualified as TB
 import Data.Time (getCurrentTime)
 import Data.UUID qualified as UUID
 import GHC.TypeLits (symbolVal)
-import Hindsight.Events (Event, getMaxVersion, parseMapFromProxy)
+import Hindsight.Events (getMaxVersion, parseMapFromProxy)
 import Hindsight.Store
 import Hindsight.Store qualified as Store
 import Hindsight.Store.KurrentDB.Client (serverFromConfig)
@@ -49,9 +51,24 @@ import Network.GRPC.Common.StreamElem (StreamElem (..))
 import Proto.Shared qualified
 import Proto.Streams (Streams)
 import Proto.Streams qualified as Proto
-import Proto.Streams_Fields qualified as Fields
-import Text.Read (readMaybe)
 import UnliftIO (MonadUnliftIO, withRunInIO)
+
+{- | Parse an integer from Text without going through String
+Avoids T.unpack allocation overhead in the hot path.
+Only handles non-negative integers (which is fine for event versions).
+-}
+parseIntegerText :: T.Text -> Maybe Integer
+parseIntegerText t
+    | T.null t = Nothing
+    | otherwise = go 0 t
+  where
+    go !acc txt
+        | T.null txt = Just acc
+        | otherwise =
+            let c = T.head txt
+             in if c >= '0' && c <= '9'
+                    then go (acc * 10 + fromIntegral (fromEnum c - fromEnum '0')) (T.tail txt)
+                    else Nothing
 
 {- | Build a ReadReq for subscribing to events
 
@@ -124,22 +141,32 @@ buildFilterOption names =
 
 Creates pattern like "^(user_created|user_updated|order_placed)$"
 for exact matching of event type names.
+
+OPTIMIZATION: Uses Text.Builder to avoid intermediate allocations
+from T.intercalate and T.concatMap.
 -}
 buildEventTypeRegex :: [T.Text] -> T.Text
 buildEventTypeRegex names =
-    "^(" <> T.intercalate "|" (map escapeRegexChars names) <> ")$"
+    TL.toStrict $ TB.toLazyText $ TB.fromText "^(" <> escapedNames <> TB.fromText ")$"
+  where
+    escapedNames = mconcat $ intersperse (TB.singleton '|') $ map escapeRegexChars names
+    intersperse _ [] = []
+    intersperse _ [x] = [x]
+    intersperse sep (x : xs) = x : sep : intersperse sep xs
 
 {- | Escape special regex characters in event names
 
 Event names typically use snake_case which has no special chars,
 but we escape defensively just in case.
+
+OPTIMIZATION: Uses Text.Builder to avoid per-character Text allocations.
 -}
-escapeRegexChars :: T.Text -> T.Text
-escapeRegexChars = T.concatMap escapeChar
+escapeRegexChars :: T.Text -> TB.Builder
+escapeRegexChars = T.foldr (\c acc -> escapeChar c <> acc) mempty
   where
     escapeChar c
-        | c `elem` ("\\^$.|?*+()[]{}" :: String) = T.pack ['\\', c]
-        | otherwise = T.singleton c
+        | c `elem` ("\\^$.|?*+()[]{}" :: String) = TB.singleton '\\' <> TB.singleton c
+        | otherwise = TB.singleton c
 
 {- | Build stream option (single stream or $all)
 
@@ -408,31 +435,35 @@ handleReadResponse runInIO matcher resp =
                                             -- Extract version and correlationId from metadata map
                                             -- V2 properties are returned as string entries in the V1 metadata map
                                             -- Fallback to customMetadata for V1-written events (JSON bytes)
-                                            let customMeta = Aeson.decodeStrict' customMetaBytes :: Maybe (Map.Map T.Text Aeson.Value)
+                                            --
+                                            -- OPTIMIZATION: Decode customMeta lazily - only if V2 lookup fails
+                                            -- This avoids JSON parsing overhead when V2 metadata exists
                                             let mbVersion :: Maybe Integer =
                                                     -- First try metadata map (V2 properties)
                                                     case Map.lookup "version" metadataMap of
-                                                        Just verText -> readMaybe (T.unpack verText)
+                                                        Just verText -> parseIntegerText verText
                                                         Nothing ->
-                                                            -- Fallback to customMetadata (V1 JSON)
-                                                            customMeta >>= Map.lookup "version" >>= \case
-                                                                Aeson.Number n -> Just (round n)
-                                                                _ -> Nothing
+                                                            -- Fallback to customMetadata (V1 JSON) - decode lazily
+                                                            let customMeta = Aeson.decodeStrict' customMetaBytes :: Maybe (Map.Map T.Text Aeson.Value)
+                                                             in customMeta >>= Map.lookup "version" >>= \case
+                                                                    Aeson.Number n -> Just (round n)
+                                                                    _ -> Nothing
                                             let mbCorrId :: Maybe CorrelationId =
                                                     -- First try metadata map (V2 properties)
                                                     case Map.lookup "correlationId" metadataMap of
                                                         Just corrText -> CorrelationId <$> UUID.fromText corrText
                                                         Nothing ->
-                                                            -- Fallback to customMetadata (V1 JSON)
-                                                            customMeta >>= Map.lookup "correlationId" >>= \case
-                                                                Aeson.String corrText -> CorrelationId <$> UUID.fromText corrText
-                                                                _ -> Nothing
-                                            -- Get timestamp for exception enrichment
-                                            timestamp <- getCurrentTime
+                                                            -- Fallback to customMetadata (V1 JSON) - decode lazily
+                                                            let customMeta = Aeson.decodeStrict' customMetaBytes :: Maybe (Map.Map T.Text Aeson.Value)
+                                                             in customMeta >>= Map.lookup "correlationId" >>= \case
+                                                                    Aeson.String corrText -> CorrelationId <$> UUID.fromText corrText
+                                                                    _ -> Nothing
                                             -- Run handler with exception wrapping
+                                            -- OPTIMIZATION: Only call getCurrentTime on exception (not per-event)
                                             result <-
                                                 (runInIO $ tryMatchAndHandle eventTypeName eventJson mbVersion eventId streamId cursor streamVer mbCorrId matcher)
-                                                    `catch` \(e :: SomeException) ->
+                                                    `catch` \(e :: SomeException) -> do
+                                                        timestamp <- getCurrentTime
                                                         throwIO $
                                                             Store.HandlerException
                                                                 { Store.originalException = e
