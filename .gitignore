@@ -12,7 +12,10 @@ CLAUDE.md
 *.eventlog
 # Benchmark outputs
 **/benchmark-report.html
-**/benchmark-results.csv
+**/*-results.csv
+
+# Generated docs
+BACKEND_GUARANTEES.md
 
 # Repomix outputs
 **/repomix-output.xml
