@@ -119,11 +119,12 @@ Let's break this down:
       SomeLatestEvent
   ````
   
-  The first argument to `mkEvent` is a **required** type argument
+  The first argument to `mkEvent` is a 
+  [**required** type argument](https://downloads.haskell.org/~ghc/latest/docs/users_guide/exts/required_type_arguments.html#required-type-arguments)
   (note the `forall event ->` instead of `forall event.` syntax).
 
-- We must define an **event transaction** with the `multiEvent` helper. This function is adequate to
-  define a transaction inserting multiple events into a single stream:
+- To insert events, we must define an **event transaction**. For multiple events, we can use the 
+  `multiEvent` helper, which inserts all events into a single stream atomically:
 
   ```haskell
     multiEvent ::
@@ -146,7 +147,7 @@ Let's break this down:
 
   In this tutorial we use ``Any`` because we're just appending events without conflict detection.
 
-- Finally we insert events into the store with the `insertEvents` method of the event store interface:
+- Finally we insert events into the store with `insertEvents`:
 
   ```haskell
     insertEvents ::
@@ -188,7 +189,21 @@ handleUserEvent envelope = do
 
 Let us break this down again:
 
-- We use the `subscribe` method from the event store interface to define a subscription
+- We use the `subscribe` method from the event store interface to define a subscription. `subscribe`
+  takes the store, an `EventMatcher` to events based on stream name and event type, and an `EventSelector` 
+  to choose which `StreamId` (in this case, all streams) to process.
+- It returns a `SubscriptionHandle` which allows closing the stream, or waiting until all of the 
+  `EventMatcher`s have `Stop`ed (in this case, they always `Continue` processing):
+
+  ```haskell
+  subscribe :: 
+      forall m (ts :: [Symbol]). 
+      StoreConstraints backend m => 
+      BackendHandle backend -> 
+      EventMatcher ts backend m ->
+      EventSelector backend -> 
+      m (SubscriptionHandle backend)
+  ```
 
 Running the Example
 -------------------
