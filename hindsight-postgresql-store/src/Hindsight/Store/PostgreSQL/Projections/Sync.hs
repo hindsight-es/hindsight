@@ -1,6 +1,7 @@
 {-# LANGUAGE DataKinds #-}
 {-# LANGUAGE GADTs #-}
 {-# LANGUAGE InstanceSigs #-}
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE QuasiQuotes #-}
 {-# LANGUAGE RankNTypes #-}
@@ -276,12 +277,10 @@ catchUpProjection (SyncProjectionRegistry regMap) projId cursor = do
     case Map.lookup projId regMap of
         Nothing -> pure $ Right () -- Skip unregistered projections
         Just (SomeProjectionHandlers handlers) -> do
-            -- Get unprocessed events
-            events <- getUnprocessedEvents cursor
-
-            -- Process each event, stopping on first error
-            let processEvents [] = pure $ Right ()
-                processEvents (storedEvent : rest) = do
+            -- Process each event, stopping on first error. Returns the cursor
+            -- of the last event processed.
+            let processEvents lastCursor [] = pure $ Right lastCursor
+                processEvents _ (storedEvent : rest) = do
                     -- Process this event through the projection handlers
                     result <- processStoredEvent handlers storedEvent
 
@@ -292,9 +291,19 @@ catchUpProjection (SyncProjectionRegistry regMap) projId cursor = do
                             let eventCursor = SQLCursor storedEvent.transactionXid8 storedEvent.seqNo
                             updateSyncProjectionState projId eventCursor
                             -- Continue with remaining events
-                            processEvents rest
+                            processEvents eventCursor rest
 
-            processEvents events
+                -- Events are fetched in batches: keep going until one comes back empty
+                processBatchesFrom batchCursor = do
+                    events <- getUnprocessedEvents batchCursor
+                    if null events
+                        then pure $ Right ()
+                        else
+                            processEvents batchCursor events >>= \case
+                                Left err -> pure $ Left err
+                                Right lastCursor -> processBatchesFrom lastCursor
+
+            processBatchesFrom cursor
 
 {- | Process a stored event through projection handlers
 Returns Nothing on success, or Just an error if parsing fails

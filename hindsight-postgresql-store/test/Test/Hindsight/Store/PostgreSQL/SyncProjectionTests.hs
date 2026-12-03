@@ -75,6 +75,52 @@ testSyncProjections store = do
                 Left err -> assertFailure $ "Failed to query: " ++ show err
                 Right count -> assertEqual "Should have one projection record" 1 count
 
+{- | A projection registered after events were written must catch up on all of
+them at startup, however many there are.
+-}
+testCatchUpBeyondOneBatch :: SQLStoreHandle -> IO ()
+testCatchUpBeyondOneBatch store = do
+    let eventCount = 2500 :: Int
+
+    _ <- Pool.use (getPool store) $ do
+        Session.sql $ "CREATE TABLE IF NOT EXISTS test_catch_up (event_id TEXT)"
+
+    -- Written before the projection exists
+    streamId <- StreamId <$> UUID.nextRandom
+    result <-
+        insertEvents store Nothing $
+            Transaction (Map.singleton streamId (StreamWrite NoStream (map makeUserEvent [1 .. eventCount])))
+    case result of
+        FailedInsertion err -> assertFailure $ "Failed to insert: " ++ show err
+        SuccessfulInsertion _ -> pure ()
+
+    let projectionHandlers =
+            ( Proxy @UserCreated
+            , \EventWithMetadata{eventId = EventId eid} ->
+                Transaction.sql $
+                    "INSERT INTO test_catch_up (event_id) VALUES ('"
+                        <> BS.pack (show eid)
+                        <> "')"
+            )
+                :-> ProjectionEnd
+        registry = registerSyncProjection (ProjectionId $ pack "catch-up") projectionHandlers emptySyncProjectionRegistry
+
+    -- Opening the store runs the catch-up
+    storeWithProjections <- newSQLStoreWithProjections (getConnectionString store) registry
+
+    countResult <-
+        Pool.use (getPool storeWithProjections) $
+            Session.statement () $
+                Statement
+                    "SELECT COUNT(*) FROM test_catch_up"
+                    mempty
+                    (D.singleRow (D.column (D.nonNullable D.int8)))
+                    True
+
+    case countResult of
+        Left err -> assertFailure $ "Failed to query: " ++ show err
+        Right count -> assertEqual "Should have projected every event" (fromIntegral eventCount) count
+
 -- | Test suite for synchronous projections
 syncProjectionTests :: TestTree
 syncProjectionTests =
@@ -82,4 +128,6 @@ syncProjectionTests =
         "Synchronous Projection Tests"
         [ testCase "Supports sync projections" $
             withTempPostgreSQL defaultConfig testSyncProjections
+        , testCase "Catches up on more events than one batch" $
+            withTempPostgreSQL defaultConfig testCatchUpBeyondOneBatch
         ]
