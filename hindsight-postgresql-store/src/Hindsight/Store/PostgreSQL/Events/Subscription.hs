@@ -51,10 +51,14 @@ import Control.Concurrent.STM (
     atomically,
     dupTChan,
     newBroadcastTChanIO,
+    orElse,
     readTChan,
+    readTVar,
+    registerDelay,
     writeTChan,
  )
-import Control.Exception (AsyncException, Exception, SomeException, finally, try)
+import Control.Monad.STM (check)
+import Control.Exception (Exception, SomeAsyncException (..), SomeException, finally, fromException, try)
 import Control.Monad (forever)
 import Data.Aeson (Value)
 import Data.Aeson.Types qualified as Aeson
@@ -175,25 +179,26 @@ Handles async exceptions (like ThreadKilled from shutdown) gracefully
 by exiting immediately without attempting reconnection.
 -}
 notifierLoop :: ByteString -> TChan () -> IO ()
-notifierLoop connectionString chan =
-    ( forever $ do
-        eConn <- Connection.acquire [ConnectionSetting.connection $ ConnectionSettingConnection.string (decodeUtf8 connectionString)]
-        case eConn of
-            Left _err -> do
-                -- On connection error, wait and retry
-                threadDelay 1000000
-            Right conn -> do
-                let cleanup = Connection.release conn
-                    listen = Notifications.listen conn (Notifications.toPgIdentifier "event_store_transaction")
-                    handler = \_ _ -> atomically $ writeTChan chan ()
-                    waitForNotification = Notifications.waitForNotifications handler conn
+notifierLoop connectionString chan = forever $ do
+    eConn <- Connection.acquire [ConnectionSetting.connection $ ConnectionSettingConnection.string (decodeUtf8 connectionString)]
+    case eConn of
+        Left _err -> pure ()
+        Right conn -> do
+            let cleanup = Connection.release conn
+                listen = Notifications.listen conn (Notifications.toPgIdentifier "event_store_transaction")
+                tick = atomically $ writeTChan chan ()
+                waitForNotification = Notifications.waitForNotifications (\_ _ -> tick) conn
 
-                -- Run the listener, ensuring cleanup happens on any exception
-                (listen >> waitForNotification) `finally` cleanup
-    )
-        `catch` \(_e :: AsyncException) -> do
-            -- On async exception (shutdown/cancel), exit cleanly without reconnecting
-            pure ()
+            -- Tick once listening: events inserted while we were not connected
+            -- sent notifications nobody received.
+            outcome <- try @SomeException ((listen >> tick >> waitForNotification) `finally` cleanup)
+            case outcome of
+                -- Shutdown/cancel: stop without reconnecting
+                Left e | Just (SomeAsyncException _) <- fromException e -> throwIO e
+                -- Connection lost: fall through and reconnect
+                _ -> pure ()
+    -- Connection failed or was lost: wait and retry
+    threadDelay 1000000
 
 {- | The main subscription function.
 It replaces the old, complex manager-based subscription.
@@ -248,8 +253,15 @@ workerLoop pool tickChannel initialCursor eventNames matcher selector = do
 
             if null batch
                 then do
-                    -- No events available, wait for notification
-                    liftIO $ atomically $ readTChan tickChannel
+                    -- No events available. Either none exist, and a notification
+                    -- will announce the next one; or some are committed but held
+                    -- back by an older transaction still in progress, whose end
+                    -- is not announced: poll until it is over.
+                    heldBack <- hasHeldBackEvents pool
+                    liftIO $
+                        if heldBack
+                            then threadDelay heldBackPollMicros
+                            else waitForTick tickChannel
                     loop -- Continue loop
                 else do
                     -- Process the batch of events
@@ -260,6 +272,38 @@ workerLoop pool tickChannel initialCursor eventNames matcher selector = do
                         then loop
                         else pure () -- Exit loop on Stop
     loop
+
+-- | How often to look again while events are held back by an open transaction.
+heldBackPollMicros :: Int
+heldBackPollMicros = 50_000
+
+{- | How long to wait for a notification before looking anyway. Notifications
+are an optimisation, not a guarantee: one can be lost with the connection.
+-}
+tickFallbackMicros :: Int
+tickFallbackMicros = 5_000_000
+
+-- | Block until the notifier ticks, or until the fallback delay has elapsed.
+waitForTick :: TChan () -> IO ()
+waitForTick tickChannel = do
+    expired <- registerDelay tickFallbackMicros
+    atomically $ readTChan tickChannel `orElse` (readTVar expired >>= check)
+
+{- | Whether committed events exist at or beyond the safe-transaction barrier,
+i.e. events that subscribers cannot be shown yet.
+-}
+hasHeldBackEvents :: (MonadIO m) => Pool -> m Bool
+hasHeldBackEvents pool = liftIO $ do
+    result <- Pool.use pool (Session.statement () statement)
+    -- On error, fall back to waiting for a tick; the next fetch reports it
+    pure (either (const False) id result)
+  where
+    statement =
+        Statement
+            "SELECT EXISTS (SELECT 1 FROM events WHERE transaction_xid8 >= get_safe_transaction_xid8())"
+            E.noParams
+            (D.singleRow (D.column (D.nonNullable D.bool)))
+            True
 
 -- | The raw event data structure fetched from the database.
 data EventData = EventData
