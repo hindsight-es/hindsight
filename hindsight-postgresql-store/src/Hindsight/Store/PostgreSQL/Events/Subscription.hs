@@ -324,20 +324,26 @@ fetchEventBatch pool cursor limit eventNames selector = liftIO $ do
 {- | Base SQL for event queries.
 Uses server-side filtering on event_name via = ANY($4) for efficient filtering.
 The event_name filter leverages the idx_events_transaction_event_name index.
+
+ORDER BY qualifies its columns on purpose: a bare @transaction_xid8@ would name
+the casted output column, forcing a sort instead of an ordered index scan.
 -}
 baseSqlFiltered :: ByteString
 baseSqlFiltered =
     "SELECT transaction_xid8::text::bigint, seq_no, event_id, stream_id, correlation_id, created_at, event_name, event_version, payload, stream_version "
         <> "FROM events "
-        <> "WHERE (transaction_xid8::text::bigint, seq_no) > ($1, $2) "
+        -- Compare xid8 natively so that the cursor is an index condition rather
+        -- than a per-row filter. GREATEST maps the "from beginning" cursor (-1) to
+        -- the lowest xid8.
+        <> "WHERE (transaction_xid8, seq_no) > (GREATEST($1, 0)::text::xid8, $2) "
         <> "AND transaction_xid8 < get_safe_transaction_xid8() "
         <> "AND event_name = ANY($4) "
 
 allStreamsSqlFiltered :: ByteString
-allStreamsSqlFiltered = baseSqlFiltered <> "ORDER BY transaction_xid8, seq_no LIMIT $3"
+allStreamsSqlFiltered = baseSqlFiltered <> "ORDER BY events.transaction_xid8, events.seq_no LIMIT $3"
 
 singleStreamSqlFiltered :: ByteString
-singleStreamSqlFiltered = baseSqlFiltered <> "AND stream_id = $5 ORDER BY transaction_xid8, seq_no LIMIT $3"
+singleStreamSqlFiltered = baseSqlFiltered <> "AND stream_id = $5 ORDER BY events.transaction_xid8, events.seq_no LIMIT $3"
 
 allStreamsEncoderFiltered :: E.Params (SQLCursor, Int, [Text], EventSelector SQLStore)
 allStreamsEncoderFiltered =

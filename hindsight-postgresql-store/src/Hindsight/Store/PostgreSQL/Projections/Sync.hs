@@ -373,8 +373,7 @@ getUnprocessedEvents (SQLCursor lastTxNo lastSeqNo) = do
           e.payload :: jsonb,
           e.stream_version :: int8
         FROM events e
-        WHERE (e.transaction_xid8::text::bigint > $1 :: int8)
-           OR (e.transaction_xid8::text::bigint = $1 :: int8 AND e.seq_no > $2 :: int4)
+        WHERE (e.transaction_xid8, e.seq_no) > (GREATEST($1 :: int8, 0)::text::xid8, $2 :: int4)
         ORDER BY e.transaction_xid8, e.seq_no
         LIMIT 1000
       |]
