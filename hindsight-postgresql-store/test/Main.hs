@@ -15,6 +15,7 @@ import Hindsight.Store.PostgreSQL.Core.Schema qualified as SQLStore
 import System.Timeout (timeout)
 import Test.Hindsight.Store
 import Test.Hindsight.Store.PostgreSQL.ParseErrorTests qualified
+import Test.Hindsight.Store.PostgreSQL.RegressionTests qualified
 import Test.Hindsight.Store.PostgreSQL.StreamHeadCorrectnessTest qualified
 import Test.Hindsight.Store.PostgreSQL.SyncProjectionStateTests qualified
 import Test.Hindsight.Store.PostgreSQL.SyncProjectionTests qualified
@@ -200,6 +201,7 @@ sqlStoreTests = do
                 , Test.Hindsight.SyncProjection.syncProjectionTests
                 ]
             , Test.Hindsight.Store.PostgreSQL.ParseErrorTests.tests
+            , Test.Hindsight.Store.PostgreSQL.RegressionTests.tests
             ]
 
 main :: IO ()

@@ -39,6 +39,9 @@ module Hindsight.Store.PostgreSQL.Events.Subscription (
     subscribe,
     RetryPolicy (..),
     RetryConfig (..),
+
+    -- * Exposed for tests
+    allStreamsSqlFiltered,
 ) where
 
 import Control.Concurrent (threadDelay)
