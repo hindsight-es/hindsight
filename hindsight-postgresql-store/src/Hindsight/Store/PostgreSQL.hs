@@ -1,3 +1,4 @@
+{-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE RecordWildCards #-}
 {-# LANGUAGE TypeFamilies #-}
 {-# OPTIONS_GHC -fno-warn-orphans #-}
@@ -127,20 +128,26 @@ where
 import Control.Exception (SomeException (..), throwIO)
 import Control.Monad.IO.Class (MonadIO (liftIO))
 import Data.ByteString (ByteString)
+import Data.Int (Int64)
+import Data.Map qualified as Map
 import Data.Text (Text, pack)
 import Data.Text qualified
 import Data.Text.Encoding (decodeUtf8)
 import Hasql.Connection.Setting qualified as ConnectionSetting
 import Hasql.Connection.Setting.Connection qualified as ConnectionSettingConnection
+import Hasql.Decoders qualified as D
+import Hasql.Encoders qualified as E
 import Hasql.Pool (Pool)
 import Hasql.Pool qualified as Pool
 import Hasql.Pool.Config qualified as Config
 import Hasql.Session (Session)
+import Hasql.Session qualified
+import Hasql.Statement (Statement (..))
 import Hasql.Transaction.Sessions qualified as Session
 import Hindsight.Projection (ProjectionId (..))
 import Hindsight.Store
 import Hindsight.Store.PostgreSQL.Core.Schema (createSchema)
-import Hindsight.Store.PostgreSQL.Core.Types (SQLCursor (..), SQLStore, SQLStoreHandle (..), SyncProjectionRegistry)
+import Hindsight.Store.PostgreSQL.Core.Types (SQLCursor (..), SQLStore, SQLStoreHandle (..), SyncProjectionRegistry (..))
 import Hindsight.Store.PostgreSQL.Events.Concurrency (checkVersions)
 import Hindsight.Store.PostgreSQL.Events.Insertion qualified as Insertion
 import Hindsight.Store.PostgreSQL.Events.Subscription qualified as Subscription
@@ -297,13 +304,41 @@ insertEventsWithSyncProjections handle syncRegistry corrId (Transaction batches)
         Right (Left err) ->
             pure $ FailedInsertion err
         -- Handle success
-        Right (Right insertedEvents) ->
-            pure $
-                SuccessfulInsertion $
-                    InsertionSuccess
-                        { finalCursor = Insertion.finalCursor insertedEvents
-                        , streamCursors = Insertion.streamCursors insertedEvents
-                        }
+        Right (Right insertedEvents) -> do
+            let success =
+                    SuccessfulInsertion $
+                        InsertionSuccess
+                            { finalCursor = Insertion.finalCursor insertedEvents
+                            , streamCursors = Insertion.streamCursors insertedEvents
+                            }
+                failure message =
+                    FailedInsertion $ BackendError $ ErrorInfo{errorMessage = message, exception = Nothing}
+            -- A projection handler may have condemned the transaction, in which
+            -- case it was rolled back without any error being raised: only a
+            -- transaction that left its marker behind was actually committed.
+            if hasSyncProjections syncRegistry
+                then do
+                    let xid8 = (Insertion.finalCursor insertedEvents).transactionXid8
+                    committed <- Pool.use handle.pool $ Hasql.Session.statement xid8 transactionCommitted
+                    pure $ case committed of
+                        Right True -> success
+                        Right False ->
+                            failure $ pack "Transaction was rolled back by a synchronous projection; no event was stored"
+                        Left dbError ->
+                            failure $ pack "Could not verify that the transaction was committed: " <> tshow dbError
+                else pure success
+
+hasSyncProjections :: SyncProjectionRegistry -> Bool
+hasSyncProjections (SyncProjectionRegistry registry) = not (Map.null registry)
+
+-- | Whether the event transaction with the given xid8 is visible, i.e. committed.
+transactionCommitted :: Statement Int64 Bool
+transactionCommitted =
+    Statement
+        "SELECT EXISTS (SELECT 1 FROM event_transactions WHERE transaction_xid8 = $1::text::xid8)"
+        (E.param (E.nonNullable E.int8))
+        (D.singleRow (D.column (D.nonNullable D.bool)))
+        True
 
 {- | Shutdown the SQL store gracefully
 
